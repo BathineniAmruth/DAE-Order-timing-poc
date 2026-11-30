@@ -311,6 +311,7 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
         row = {"Banner": banner}
         total_orders = 0
         total_demand = 0.0
+        total_cogs = 0.0
         
         for channel in all_channels:
             if channel in pivot_data[banner]:
@@ -321,18 +322,28 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
                 row[f"{channel}_Amount"] = f"${data['demand']:,.2f}"
                 total_orders += data['orders']
                 total_demand += data['demand']
+                total_cogs += data['cogs']
             else:
                 row[f"{channel}_Count"] = "0"
                 row[f"{channel}_AOV"] = "$0.00"
                 row[f"{channel}_GM"] = "0.00%"
                 row[f"{channel}_Amount"] = "$0.00"
         
+        # Calculate totals
+        total_aov = total_demand / total_orders if total_orders > 0 else 0.0
+        total_gm = (total_cogs / total_demand * 100) if total_demand > 0 else 0.0
+        
         row["Total_Count"] = f"{int(total_orders):,}"
+        row["Total_AOV"] = f"${total_aov:,.2f}"
+        row["Total_GM"] = f"{total_gm:.2f}%"
         row["Total_Amount"] = f"${total_demand:,.2f}"
         rows.append(row)
     
-    # Create columns
-    columns = [{"name": "Banner", "id": "Banner"}]
+    # Create columns with proper multi-level headers
+    # First column has two-level header: "Channel" / "Banner"
+    columns = [{"name": ["Channel", "Banner"], "id": "Banner"}]
+    
+    # Add channel columns with metrics under each channel
     for channel in all_channels:
         columns.extend([
             {"name": [channel, "Count"], "id": f"{channel}_Count"},
@@ -340,8 +351,12 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
             {"name": [channel, "GM"], "id": f"{channel}_GM"},
             {"name": [channel, "Amount"], "id": f"{channel}_Amount"},
         ])
+    
+    # Add Total column with metrics
     columns.extend([
         {"name": ["Total", "Count"], "id": "Total_Count"},
+        {"name": ["Total", "AOV"], "id": "Total_AOV"},
+        {"name": ["Total", "GM"], "id": "Total_GM"},
         {"name": ["Total", "Amount"], "id": "Total_Amount"},
     ])
     
@@ -364,26 +379,30 @@ def format_sku_table(df: pd.DataFrame) -> tuple[list[dict], list[dict]]:
     
     rows = []
     for _, row in df.iterrows():
-        sku = str(row[sku_col]) if sku_col and pd.notna(row[sku_col]) else ""
-        desc = str(row[desc_col]) if desc_col and pd.notna(row[desc_col]) else ""
-        units = int(row[units_col]) if units_col and pd.notna(row[units_col]) else 0
-        revenue = float(row[revenue_col]) if revenue_col and pd.notna(row[revenue_col]) else 0.0
-        cogs = float(row[cogs_col]) if cogs_col and pd.notna(row[cogs_col]) else 0.0
-        list_price = float(row[list_price_col]) if list_price_col and pd.notna(row[list_price_col]) else 0.0
-        
-        # GM% = COGS / Revenue (displayed as percentage)
-        gm_pct = (cogs / revenue * 100) if revenue > 0 else 0.0
-        # % Off = (List Price - Revenue) / List Price (only if list_price exists)
-        pct_off = ((list_price - revenue) / list_price * 100) if list_price > 0 else 0.0
-        
-        rows.append({
-            "SKU": sku,
-            "Description": desc,
-            "Units": f"{units:,}",
-            "Rev": f"${revenue:,.2f}",
-            "GM": f"{gm_pct:.2f}%",
-            "% Off": f"{pct_off:.2f}%",
-        })
+        try:
+            sku = str(row[sku_col]) if sku_col and sku_col in row and pd.notna(row[sku_col]) else ""
+            desc = str(row[desc_col]) if desc_col and desc_col in row and pd.notna(row[desc_col]) else ""
+            units = int(row[units_col]) if units_col and units_col in row and pd.notna(row[units_col]) else 0
+            revenue = float(row[revenue_col]) if revenue_col and revenue_col in row and pd.notna(row[revenue_col]) else 0.0
+            cogs = float(row[cogs_col]) if cogs_col and cogs_col in row and pd.notna(row[cogs_col]) else 0.0
+            list_price = float(row[list_price_col]) if list_price_col and list_price_col in row and pd.notna(row[list_price_col]) else 0.0
+            
+            # GM% = COGS / Revenue (displayed as percentage)
+            gm_pct = (cogs / revenue * 100) if revenue > 0 else 0.0
+            # % Off = (List Price - Revenue) / List Price (only if list_price exists)
+            pct_off = ((list_price - revenue) / list_price * 100) if list_price > 0 else 0.0
+            
+            rows.append({
+                "SKU": sku,
+                "Description": desc,
+                "Units": f"{units:,}",
+                "Rev": f"${revenue:,.2f}",
+                "GM": f"{gm_pct:.2f}%",
+                "% Off": f"{pct_off:.2f}%",
+            })
+        except (KeyError, ValueError, TypeError) as e:
+            print(f"DEBUG format_sku_table: Error processing row: {e}")
+            continue
     
     columns = [
         {"name": "SKU", "id": "SKU"},
@@ -403,41 +422,44 @@ def format_order_detail_table(df: pd.DataFrame) -> tuple[list[dict], list[dict]]
         return [], []
     
     cols = list(df.columns)
-    company_col = find_col(cols, ["COMPANY_NUMBER", "COMPANY"])
-    order_col = find_col(cols, ["ORDER_ID", "ORDER_NUMBER"])
-    source_col = find_col(cols, ["SOURCE_CODE", "SOURCE"])
+    company_col = find_col(cols, ["COMPANY_NUMBER"])
+    order_col = find_col(cols, ["ORDER_ID"])
+    source_col = find_col(cols, ["SOURCE_CODE"])
     sku_col = find_col(cols, ["SKU"])
     size_col = find_col(cols, ["SIZE"])
-    qty_col = find_col(cols, ["QUANTITY_ORDERED", "QUANTITY", "QTY_ORDERED", "QTY"])
-    # Try multiple price column names
-    list_price_col = find_col(cols, ["UNIT_LIST_PRICE", "LIST_PRICE", "UNIT_PRICE", "PRICE"])
-    net_price_col = find_col(cols, ["UNIT_NET_PRICE", "NET_PRICE", "UNIT_NET_AMOUNT"])
+    qty_col = find_col(cols, ["QUANTITY_ORDERED"])
+    list_price_col = find_col(cols, ["UNIT_LIST_PRICE"])
+    net_price_col = find_col(cols, ["UNIT_NET_PRICE"])
     
     rows = []
     for _, row in df.iterrows():
-        company = str(row[company_col]) if company_col and pd.notna(row[company_col]) else ""
-        order_id = str(row[order_col]) if order_col and pd.notna(row[order_col]) else ""
-        source = str(row[source_col]) if source_col and pd.notna(row[source_col]) else ""
-        sku = str(row[sku_col]) if sku_col and pd.notna(row[sku_col]) else ""
-        size = str(row[size_col]) if size_col and pd.notna(row[size_col]) else ""
-        qty = int(row[qty_col]) if qty_col and pd.notna(row[qty_col]) else 0
-        list_price = float(row[list_price_col]) if list_price_col and pd.notna(row[list_price_col]) else 0.0
-        net_price = float(row[net_price_col]) if net_price_col and pd.notna(row[net_price_col]) else 0.0
-        
-        # Handle negative prices by taking absolute value
-        list_price = abs(list_price)
-        net_price = abs(net_price)
-        
-        rows.append({
-            "Company": company,
-            "Order Number": order_id,
-            "Source Code": source,
-            "SKU": sku,
-            "Size": size,
-            "Qty Ordered": f"{qty:,}" if qty > 0 else "0",
-            "Unit List Price": f"${list_price:,.2f}",
-            "Unit Net Price": f"${net_price:,.2f}",
-        })
+        try:
+            company = str(row[company_col]) if company_col and company_col in row and pd.notna(row[company_col]) else ""
+            order_id = str(row[order_col]) if order_col and order_col in row and pd.notna(row[order_col]) else ""
+            source = str(row[source_col]) if source_col and source_col in row and pd.notna(row[source_col]) else ""
+            sku = str(row[sku_col]) if sku_col and sku_col in row and pd.notna(row[sku_col]) else ""
+            size = str(row[size_col]) if size_col and size_col in row and pd.notna(row[size_col]) else ""
+            qty = int(row[qty_col]) if qty_col and qty_col in row and pd.notna(row[qty_col]) else 0
+            list_price = float(row[list_price_col]) if list_price_col and list_price_col in row and pd.notna(row[list_price_col]) else 0.0
+            net_price = float(row[net_price_col]) if net_price_col and net_price_col in row and pd.notna(row[net_price_col]) else 0.0
+            
+            # Handle negative prices by taking absolute value
+            list_price = abs(list_price)
+            net_price = abs(net_price)
+            
+            rows.append({
+                "Company": company,
+                "Order Number": order_id,
+                "Source Code": source,
+                "SKU": sku,
+                "Size": size,
+                "Qty Ordered": f"{qty:,}" if qty > 0 else "0",
+                "Unit List Price": f"${list_price:,.2f}",
+                "Unit Net Price": f"${net_price:,.2f}",
+            })
+        except (KeyError, ValueError, TypeError) as e:
+            print(f"DEBUG format_order_detail_table: Error processing row: {e}")
+            continue
     
     columns = [
         {"name": "Company", "id": "Company"},
@@ -557,7 +579,7 @@ def demand_review_layout():
             dbc.Col(dbc.Card(dbc.CardBody(id="dr-k-gm", className="dr-card-body"), className="tile"), md=2),
             dbc.Col(dbc.Card(dbc.CardBody(id="dr-k-banners", className="dr-card-body"), className="tile"), md=2),
         ], className="g-2 mb-4"),
-        dbc.Card(dbc.CardBody([html.H4("Demand by Channel", className="mb-3", style={"fontSize": "16px", "fontWeight": "700"}), dash_table.DataTable(id="dr-banner-channel-table", page_action="none", style_table={"overflowX": "auto", "maxHeight": "360px", "overflowY": "auto"}, style_cell={"fontFamily": "Segoe UI, Arial", "fontSize": "12px", "padding": "8px", "whiteSpace": "nowrap", "textAlign": "right"}, style_cell_conditional=[{"if": {"column_id": "Banner"}, "textAlign": "left"}], style_header={"fontWeight": "700", "backgroundColor": "#F3F8FF", "color": "#223A5E", "textAlign": "center", "borderRight": "1px solid #E6ECF5"}, style_data_conditional=[{"if": {"row_index": "odd"}, "backgroundColor": "#fafbfc"}])]), className="tile mb-4"),
+        dbc.Card(dbc.CardBody([html.H4("Demand by Channel", className="mb-3", style={"fontSize": "16px", "fontWeight": "700"}), dash_table.DataTable(id="dr-banner-channel-table", page_action="none", merge_duplicate_headers=True, style_table={"overflowX": "auto", "maxHeight": "360px", "overflowY": "auto"}, style_cell={"fontFamily": "Segoe UI, Arial", "fontSize": "12px", "padding": "8px", "whiteSpace": "nowrap", "textAlign": "right"}, style_cell_conditional=[{"if": {"column_id": "Banner"}, "textAlign": "left"}], style_header={"fontWeight": "700", "backgroundColor": "#F3F8FF", "color": "#223A5E", "textAlign": "center", "borderRight": "1px solid #E6ECF5"}, style_data_conditional=[{"if": {"row_index": "odd"}, "backgroundColor": "#fafbfc"}])]), className="tile mb-4"),
         dbc.Card(dbc.CardBody([html.H4("SKU Detail", className="mb-3", style={"fontSize": "16px", "fontWeight": "700"}), dash_table.DataTable(id="dr-sku-table", page_action="none", style_table={"overflowX": "auto", "maxHeight": "360px", "overflowY": "auto"}, style_cell={"fontFamily": "Segoe UI, Arial", "fontSize": "12px", "padding": "8px", "whiteSpace": "nowrap", "textAlign": "right"}, style_cell_conditional=[{"if": {"column_id": c}, "textAlign": "left"} for c in ["SKU", "Description"]], style_header={"fontWeight": "700", "backgroundColor": "#F3F8FF", "color": "#223A5E", "textAlign": "center"}, style_data_conditional=[{"if": {"row_index": "odd"}, "backgroundColor": "#fafbfc"}])]), className="tile mb-4"),
         dbc.Card(dbc.CardBody([html.H4("Order Detail", className="mb-3", style={"fontSize": "16px", "fontWeight": "700"}), dash_table.DataTable(id="dr-order-table", page_size=10, style_table={"overflowX": "auto"}, style_cell={"fontFamily": "Segoe UI, Arial", "fontSize": "12px", "padding": "8px", "whiteSpace": "nowrap", "textAlign": "right"}, style_cell_conditional=[{"if": {"column_id": c}, "textAlign": "left"} for c in ["Order Number", "Source Code", "SKU", "Description"]], style_header={"fontWeight": "700", "backgroundColor": "#F3F8FF", "color": "#223A5E", "textAlign": "center"})]), className="tile mb-3"),
         dcc.Interval(id="dr-tick", interval=5 * 60 * 1000),
