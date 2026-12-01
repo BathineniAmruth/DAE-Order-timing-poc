@@ -288,17 +288,29 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
         if banner not in pivot_data:
             pivot_data[banner] = {}
         
+        if channel not in pivot_data[banner]:
+            pivot_data[banner][channel] = {
+                "orders": 0.0,
+                "demand": 0.0,
+                "cogs": 0.0,
+            }
+        
         orders = float(row[order_col]) if pd.notna(row[order_col]) else 0.0
         demand = float(row[demand_col]) if pd.notna(row[demand_col]) else 0.0
         cogs = float(row[cogs_col]) if pd.notna(row[cogs_col]) else 0.0
         
-        pivot_data[banner][channel] = {
-            "orders": orders,
-            "demand": demand,
-            "cogs": cogs,
-            "aov": demand / orders if orders > 0 else 0.0,
-            "gm": (cogs / demand * 100) if demand > 0 else 0.0,
-        }
+        # Accumulate (sum) values across multiple rows per banner-channel
+        pivot_data[banner][channel]["orders"] += orders
+        pivot_data[banner][channel]["demand"] += demand
+        pivot_data[banner][channel]["cogs"] += cogs
+    
+    # Calculate derived metrics after accumulating all rows
+    for banner in pivot_data:
+        for channel in pivot_data[banner]:
+            data = pivot_data[banner][channel]
+            data["aov"] = data["demand"] / data["orders"] if data["orders"] > 0 else 0.0
+            # GM% = ((Demand - COGS) / COGS) × 100
+            data["gm"] = ((data["demand"] - data["cogs"]) / data["cogs"] * 100) if data["cogs"] > 0 else 0.0
     
     # Build table rows
     rows = []
@@ -331,7 +343,8 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
         
         # Calculate totals
         total_aov = total_demand / total_orders if total_orders > 0 else 0.0
-        total_gm = (total_cogs / total_demand * 100) if total_demand > 0 else 0.0
+        # GM% = ((Total Demand - Total COGS) / Total COGS) × 100
+        total_gm = ((total_demand - total_cogs) / total_cogs * 100) if total_cogs > 0 else 0.0
         
         row["Total_Count"] = f"{int(total_orders):,}"
         row["Total_AOV"] = f"${total_aov:,.2f}"
@@ -364,7 +377,7 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
 
 
 def format_sku_table(df: pd.DataFrame) -> tuple[list[dict], list[dict]]:
-    """Format RT_DEMAND_SKU_V data with SKU details."""
+    """Format RT_DEMAND_SKU_V data with SKU details - aggregate by SKU."""
     if df.empty:
         return [], []
     
@@ -377,31 +390,65 @@ def format_sku_table(df: pd.DataFrame) -> tuple[list[dict], list[dict]]:
     cogs_col = find_col(cols, ["COGS"])
     list_price_col = find_col(cols, ["LIST_AMOUNT"])
     
-    rows = []
+    if not (sku_col and revenue_col):
+        return [], []
+    
+    # Aggregate by SKU (handle multiple rows per SKU)
+    sku_data = {}
     for _, row in df.iterrows():
         try:
             sku = str(row[sku_col]) if sku_col and sku_col in row and pd.notna(row[sku_col]) else ""
+            if not sku:
+                continue
+            
+            if sku not in sku_data:
+                sku_data[sku] = {
+                    "description": "",
+                    "units": 0,
+                    "revenue": 0.0,
+                    "cogs": 0.0,
+                    "list_price": 0.0,
+                }
+            
+            # Extract values
             desc = str(row[desc_col]) if desc_col and desc_col in row and pd.notna(row[desc_col]) else ""
             units = int(row[units_col]) if units_col and units_col in row and pd.notna(row[units_col]) else 0
             revenue = float(row[revenue_col]) if revenue_col and revenue_col in row and pd.notna(row[revenue_col]) else 0.0
             cogs = float(row[cogs_col]) if cogs_col and cogs_col in row and pd.notna(row[cogs_col]) else 0.0
             list_price = float(row[list_price_col]) if list_price_col and list_price_col in row and pd.notna(row[list_price_col]) else 0.0
             
-            # GM% = COGS / Revenue (displayed as percentage)
-            gm_pct = (cogs / revenue * 100) if revenue > 0 else 0.0
-            # % Off = (List Price - Revenue) / List Price (only if list_price exists)
-            pct_off = ((list_price - revenue) / list_price * 100) if list_price > 0 else 0.0
+            # Accumulate values across multiple rows
+            sku_data[sku]["units"] += units
+            sku_data[sku]["revenue"] += revenue
+            sku_data[sku]["cogs"] += cogs
+            sku_data[sku]["list_price"] = max(sku_data[sku]["list_price"], list_price)  # Use max list price
+            
+            # Keep first description
+            if not sku_data[sku]["description"] and desc:
+                sku_data[sku]["description"] = desc
+        except (KeyError, ValueError, TypeError) as e:
+            print(f"DEBUG format_sku_table: Error processing row: {e}")
+            continue
+    
+    # Build output rows from aggregated data
+    rows = []
+    for sku, data in sorted(sku_data.items()):
+        try:
+            # GM% = ((Revenue - COGS) / COGS) * 100
+            gm_pct = ((data["revenue"] - data["cogs"]) / data["cogs"] * 100) if data["cogs"] > 0 else 0.0
+            # % Off = (List Price - Revenue) / List Price * 100
+            pct_off = ((data["list_price"] - data["revenue"]) / data["list_price"] * 100) if data["list_price"] > 0 else 0.0
             
             rows.append({
                 "SKU": sku,
-                "Description": desc,
-                "Units": f"{units:,}",
-                "Rev": f"${revenue:,.2f}",
+                "Description": data["description"],
+                "Units": f"{data['units']:,}",
+                "Rev": f"${data['revenue']:,.2f}",
                 "GM": f"{gm_pct:.2f}%",
                 "% Off": f"{pct_off:.2f}%",
             })
-        except (KeyError, ValueError, TypeError) as e:
-            print(f"DEBUG format_sku_table: Error processing row: {e}")
+        except (ValueError, TypeError) as e:
+            print(f"DEBUG format_sku_table: Error formatting row for SKU {sku}: {e}")
             continue
     
     columns = [
@@ -516,7 +563,8 @@ def demand_kpis(start_date, end_date, banners, cancel_codes, source_codes):
     cogs_now = float(now_df["cogs"].iloc[0]) if (not now_df.empty and "cogs" in now_df.columns and pd.notna(now_df["cogs"].iloc[0])) else 0.0
     banners_now = int(now_df["banners"].iloc[0]) if (not now_df.empty and "banners" in now_df.columns and pd.notna(now_df["banners"].iloc[0])) else 0
     aov_now = (demand_now / orders_now) if orders_now else 0.0
-    gm_now = ((demand_now - cogs_now) / demand_now * 100.0) if demand_now else 0.0
+    # GM% = ((Demand - COGS) / COGS) × 100
+    gm_now = ((demand_now - cogs_now) / cogs_now * 100.0) if cogs_now > 0 else 0.0
 
     if not date_col or not start_date or not end_date:
         return demand_now, orders_now, aov_now, gm_now, banners_now, 0.0, 0, 0.0, 0.0
@@ -529,7 +577,8 @@ def demand_kpis(start_date, end_date, banners, cancel_codes, source_codes):
     orders_ly = int(ly_df["orders"].iloc[0]) if not ly_df.empty and pd.notna(ly_df["orders"].iloc[0]) else 0
     cogs_ly = float(ly_df["cogs"].iloc[0]) if (not ly_df.empty and "cogs" in ly_df.columns and pd.notna(ly_df["cogs"].iloc[0])) else 0.0
     aov_ly = (demand_ly / orders_ly) if orders_ly else 0.0
-    gm_ly = ((demand_ly - cogs_ly) / demand_ly * 100.0) if demand_ly else 0.0
+    # GM% = ((Demand - COGS) / COGS) × 100
+    gm_ly = ((demand_ly - cogs_ly) / cogs_ly * 100.0) if cogs_ly > 0 else 0.0
     return demand_now, orders_now, aov_now, gm_now, banners_now, demand_ly, orders_ly, aov_ly, gm_ly
 
 
@@ -627,9 +676,9 @@ def refresh_demand_review(start_date, end_date, banners, cancel_codes, source_co
     
     return (
         f"Last refresh: {pd.Timestamp.utcnow().strftime('%m/%d/%Y %H:%M UTC')}",
-        dr_card("TOTAL DEMAND", money(demand_now), f"▲ {demand_delta:+.1%} vs LY" if demand_delta is not None else "n/a", (demand_delta or 0) >= 0),
-        dr_card("ORDERS", num(orders_now), f"▲ {orders_delta:+.1%} vs LY" if orders_delta is not None else "n/a", (orders_delta or 0) >= 0),
-        dr_card("AOV", money2(aov_now), f"▲ {aov_delta:+.1%} vs LY" if aov_delta is not None else "n/a", (aov_delta or 0) >= 0),
+        dr_card("TOTAL DEMAND", money(demand_now), f"{'▲' if demand_delta >= 0 else '▼'} {demand_delta:+.1%} vs LY" if demand_delta is not None else "n/a", (demand_delta or 0) >= 0),
+        dr_card("ORDERS", num(orders_now), f"{'▲' if orders_delta >= 0 else '▼'} {orders_delta:+.1%} vs LY" if orders_delta is not None else "n/a", (orders_delta or 0) >= 0),
+        dr_card("AOV", money2(aov_now), f"{'▲' if aov_delta >= 0 else '▼'} {aov_delta:+.1%} vs LY" if aov_delta is not None else "n/a", (aov_delta or 0) >= 0),
         dr_card("GM%", f"{gm_now:.1f}%", f"{'▲' if gm_delta_pp >= 0 else '▼'} {gm_delta_pp:+.1f}pp vs LY", gm_delta_pp >= 0),
         dr_card("BANNERS", num(banners_now), "▲ Active" if banners_now else "n/a", banners_now > 0),
         channel_cols, channel_data, sku_cols, sku_data, order_cols, order_data
