@@ -318,7 +318,12 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
     for banner_data in pivot_data.values():
         all_channels.update(banner_data.keys())
     all_channels = sorted(list(all_channels))
-    
+
+    # Track grand totals across all banners and channels
+    grand_total_orders = 0
+    grand_total_demand = 0.0
+    channel_totals = {ch: {"orders": 0.0, "demand": 0.0} for ch in all_channels}
+
     for banner in sorted(pivot_data.keys()):
         row = {"Banner": banner}
         total_orders = 0
@@ -335,16 +340,34 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
                 total_orders += data['orders']
                 total_demand += data['demand']
                 total_cogs += data['cogs']
+                # Add to channel totals for grand row
+                channel_totals[channel]["orders"] += data['orders']
+                channel_totals[channel]["demand"] += data['demand']
             else:
                 row[f"{channel}_Count"] = "0"
                 row[f"{channel}_AOV"] = "$0.00"
                 row[f"{channel}_GM"] = "0.00%"
                 row[f"{channel}_Amount"] = "$0.00"
         
-        # Calculate totals - only Count and Amount (no AOV/GM% for totals)
+        # Calculate totals for this banner - only Count and Amount (no AOV/GM% for totals)
         row["Total_Count"] = f"{int(total_orders):,}"
         row["Total_Amount"] = f"${total_demand:,.2f}"
         rows.append(row)
+        
+        # Add to grand totals
+        grand_total_orders += total_orders
+        grand_total_demand += total_demand
+    
+    # Add grand total row (across all banners and channels)
+    grand_row = {"Banner": "TOTAL"}
+    for channel in all_channels:
+        grand_row[f"{channel}_Count"] = f"{int(channel_totals[channel]['orders']):,}"
+        grand_row[f"{channel}_AOV"] = "$0.00"
+        grand_row[f"{channel}_GM"] = "0.00%"
+        grand_row[f"{channel}_Amount"] = f"${channel_totals[channel]['demand']:,.2f}"
+    grand_row["Total_Count"] = f"{int(grand_total_orders):,}"
+    grand_row["Total_Amount"] = f"${grand_total_demand:,.2f}"
+    rows.append(grand_row)
     
     # Create columns with proper multi-level headers
     # First column has two-level header: "Channel" / "Banner"
@@ -515,62 +538,50 @@ def format_order_detail_table(df: pd.DataFrame) -> tuple[list[dict], list[dict]]
 
 
 def demand_kpis(start_date, end_date, banners, cancel_codes, source_codes):
-    kpi_source = DEMAND_KPI_V
-    cols = get_view_columns(kpi_source)
-    if not cols:
-        kpi_source = DEMAND_ORDER_V
-        cols = get_view_columns(kpi_source)
-
-    date_col = find_col(cols, ["ORDER_DATE", "ORDER_DATE_AGG", "BUSINESS_DATE", "DATE", "DT"])
-    banner_col = find_col(cols, ["BANNER"])
-    order_col = find_col(cols, ["ORDER_ID", "ORDER_NUMBER", "ORDER_NBR", "ORDERNUM"])
-    demand_col = find_col(cols, ["DEMAND_REVENUE", "DEMAND", "REV", "AMOUNT", "NET_SALES", "SALES"])
-    cogs_col = find_col(cols, ["COGS", "COST"])
-
-    if (not order_col or not demand_col) and kpi_source != DEMAND_ORDER_V:
-        kpi_source = DEMAND_ORDER_V
-        cols = get_view_columns(kpi_source)
-        date_col = find_col(cols, ["ORDER_DATE", "ORDER_DATE_AGG", "BUSINESS_DATE", "DATE", "DT"])
-        banner_col = find_col(cols, ["BANNER"])
-        order_col = find_col(cols, ["ORDER_ID", "ORDER_NUMBER", "ORDER_NBR", "ORDERNUM"])
-        demand_col = find_col(cols, ["DEMAND_REVENUE", "DEMAND", "REV", "AMOUNT", "NET_SALES", "SALES"])
-        cogs_col = find_col(cols, ["COGS", "COST"])
-
-    if not order_col or not demand_col:
+    # Use same table as the display table for consistency
+    # Fetch banner-channel data and calculate totals from it
+    channel_df = build_filtered_view(DEMAND_BANNER_CHANNEL_V, start_date, end_date, banners, cancel_codes, source_codes)
+    
+    if channel_df.empty:
         return 0.0, 0, 0.0, 0.0, 0, 0.0, 0, 0.0, 0.0
-
-    where_sql, params = demand_where(kpi_source, start_date, end_date, banners, cancel_codes, source_codes)
-    sql_now = f"""
-        SELECT
-            SUM(CAST({demand_col} AS DOUBLE)) AS demand,
-            COUNT(DISTINCT {order_col}) AS orders,
-            {f"SUM(CAST({cogs_col} AS DOUBLE))" if cogs_col else "NULL"} AS cogs,
-            {f"COUNT(DISTINCT {banner_col})" if banner_col else "0"} AS banners
-        FROM {kpi_source}
-        WHERE {where_sql}
-    """
-    now_df = query_safe(sql_now, params)
-    demand_now = float(now_df["demand"].iloc[0]) if not now_df.empty and pd.notna(now_df["demand"].iloc[0]) else 0.0
-    orders_now = int(now_df["orders"].iloc[0]) if not now_df.empty and pd.notna(now_df["orders"].iloc[0]) else 0
-    cogs_now = float(now_df["cogs"].iloc[0]) if (not now_df.empty and "cogs" in now_df.columns and pd.notna(now_df["cogs"].iloc[0])) else 0.0
-    banners_now = int(now_df["banners"].iloc[0]) if (not now_df.empty and "banners" in now_df.columns and pd.notna(now_df["banners"].iloc[0])) else 0
-    aov_now = (demand_now / orders_now) if orders_now else 0.0
+    
+    # Get column names
+    cols = list(channel_df.columns)
+    banner_col = find_col(cols, ["BANNER"])
+    order_col = find_col(cols, ["ORDERS"])
+    demand_col = find_col(cols, ["DEMAND"])
+    cogs_col = find_col(cols, ["COGS"])
+    
+    if not (order_col and demand_col):
+        return 0.0, 0, 0.0, 0.0, 0, 0.0, 0, 0.0, 0.0
+    
+    # Calculate totals from detail data
+    demand_now = float(channel_df[demand_col].sum()) if demand_col in channel_df.columns else 0.0
+    orders_now = int(channel_df[order_col].sum()) if order_col in channel_df.columns else 0
+    cogs_now = float(channel_df[cogs_col].sum()) if (cogs_col and cogs_col in channel_df.columns) else 0.0
+    banners_now = int(channel_df[banner_col].nunique()) if banner_col in channel_df.columns else 0
+    
+    aov_now = (demand_now / orders_now) if orders_now > 0 else 0.0
     # GM% = ((Demand - COGS) / COGS) × 100
     gm_now = ((demand_now - cogs_now) / cogs_now * 100.0) if cogs_now > 0 else 0.0
 
-    if not date_col or not start_date or not end_date:
+    # Calculate Last Year using same table
+    start_ly = (pd.to_datetime(start_date) - timedelta(days=365)).date().isoformat()
+    end_ly = (pd.to_datetime(end_date) - timedelta(days=365)).date().isoformat()
+    
+    ly_df = build_filtered_view(DEMAND_BANNER_CHANNEL_V, start_ly, end_ly, banners, cancel_codes, source_codes)
+    
+    if ly_df.empty:
         return demand_now, orders_now, aov_now, gm_now, banners_now, 0.0, 0, 0.0, 0.0
-
-    start_ly = (pd.to_datetime(start_date) - timedelta(days=364)).date().isoformat()
-    end_ly = (pd.to_datetime(end_date) - timedelta(days=364)).date().isoformat()
-    where_ly, params_ly = demand_where(DEMAND_ORDER_V, start_ly, end_ly, banners, cancel_codes, source_codes)
-    ly_df = query_safe(sql_now.replace(where_sql, where_ly), params_ly)
-    demand_ly = float(ly_df["demand"].iloc[0]) if not ly_df.empty and pd.notna(ly_df["demand"].iloc[0]) else 0.0
-    orders_ly = int(ly_df["orders"].iloc[0]) if not ly_df.empty and pd.notna(ly_df["orders"].iloc[0]) else 0
-    cogs_ly = float(ly_df["cogs"].iloc[0]) if (not ly_df.empty and "cogs" in ly_df.columns and pd.notna(ly_df["cogs"].iloc[0])) else 0.0
-    aov_ly = (demand_ly / orders_ly) if orders_ly else 0.0
+    
+    # Calculate LY totals from same detail data
+    demand_ly = float(ly_df[demand_col].sum()) if demand_col in ly_df.columns else 0.0
+    orders_ly = int(ly_df[order_col].sum()) if order_col in ly_df.columns else 0
+    cogs_ly = float(ly_df[cogs_col].sum()) if (cogs_col and cogs_col in ly_df.columns) else 0.0
+    aov_ly = (demand_ly / orders_ly) if orders_ly > 0 else 0.0
     # GM% = ((Demand - COGS) / COGS) × 100
     gm_ly = ((demand_ly - cogs_ly) / cogs_ly * 100.0) if cogs_ly > 0 else 0.0
+    
     return demand_now, orders_now, aov_now, gm_now, banners_now, demand_ly, orders_ly, aov_ly, gm_ly
 
 
@@ -657,7 +668,7 @@ def refresh_demand_review(start_date, end_date, banners, cancel_codes, source_co
     aov_delta = pct_change(aov_now, aov_ly)
     gm_delta_pp = gm_now - gm_ly
     
-    # Fetch and format tables (no limit_rows so totals match KPI)
+    # Fetch and format tables
     channel_df = build_filtered_view(DEMAND_BANNER_CHANNEL_V, start_date, end_date, banners, cancel_codes, source_codes)
     sku_df = build_filtered_view(DEMAND_SKU_V, start_date, end_date, banners, cancel_codes, source_codes)
     order_df = build_filtered_view(DEMAND_ORDER_DETAIL_V, start_date, end_date, banners, cancel_codes, source_codes)
