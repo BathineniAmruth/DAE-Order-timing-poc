@@ -322,7 +322,8 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
     # Track grand totals across all banners and channels
     grand_total_orders = 0
     grand_total_demand = 0.0
-    channel_totals = {ch: {"orders": 0.0, "demand": 0.0} for ch in all_channels}
+    grand_total_cogs = 0.0
+    channel_totals = {ch: {"orders": 0.0, "demand": 0.0, "cogs": 0.0} for ch in all_channels}
 
     for banner in sorted(pivot_data.keys()):
         row = {"Banner": banner}
@@ -343,6 +344,7 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
                 # Add to channel totals for grand row
                 channel_totals[channel]["orders"] += data['orders']
                 channel_totals[channel]["demand"] += data['demand']
+                channel_totals[channel]["cogs"] += data['cogs']
             else:
                 row[f"{channel}_Count"] = "0"
                 row[f"{channel}_AOV"] = "$0.00"
@@ -357,17 +359,21 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
         # Add to grand totals
         grand_total_orders += total_orders
         grand_total_demand += total_demand
+        grand_total_cogs += total_cogs
     
     # Add grand total row (across all banners and channels)
     grand_row = {"Banner": "TOTAL"}
     for channel in all_channels:
+        channel_gm = ((channel_totals[channel]["demand"] - channel_totals[channel]["cogs"]) / channel_totals[channel]["cogs"] * 100) if channel_totals[channel]["cogs"] > 0 else 0.0
         grand_row[f"{channel}_Count"] = f"{int(channel_totals[channel]['orders']):,}"
         grand_row[f"{channel}_AOV"] = "$0.00"
-        grand_row[f"{channel}_GM"] = "0.00%"
+        grand_row[f"{channel}_GM"] = f"{channel_gm:.2f}%"
         grand_row[f"{channel}_Amount"] = f"${channel_totals[channel]['demand']:,.2f}"
+    grand_total_gm = ((grand_total_demand - grand_total_cogs) / grand_total_cogs * 100) if grand_total_cogs > 0 else 0.0
     grand_row["Total_Count"] = f"{int(grand_total_orders):,}"
     grand_row["Total_Amount"] = f"${grand_total_demand:,.2f}"
-    rows.append(grand_row)
+    grand_row["Total_GM"] = f"{grand_total_gm:.2f}%"
+    # Don't append grand_row to rows - user doesn't want TOTAL row displayed
     
     # Create columns with proper multi-level headers
     # First column has two-level header: "Channel" / "Banner"
