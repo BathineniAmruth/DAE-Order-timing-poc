@@ -341,14 +341,8 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
                 row[f"{channel}_GM"] = "0.00%"
                 row[f"{channel}_Amount"] = "$0.00"
         
-        # Calculate totals
-        total_aov = total_demand / total_orders if total_orders > 0 else 0.0
-        # GM% = ((Total Demand - Total COGS) / Total COGS) × 100
-        total_gm = ((total_demand - total_cogs) / total_cogs * 100) if total_cogs > 0 else 0.0
-        
+        # Calculate totals - only Count and Amount (no AOV/GM% for totals)
         row["Total_Count"] = f"{int(total_orders):,}"
-        row["Total_AOV"] = f"${total_aov:,.2f}"
-        row["Total_GM"] = f"{total_gm:.2f}%"
         row["Total_Amount"] = f"${total_demand:,.2f}"
         rows.append(row)
     
@@ -365,11 +359,9 @@ def format_banner_channel_table(df: pd.DataFrame) -> tuple[list[dict], list[dict
             {"name": [channel, "Amount"], "id": f"{channel}_Amount"},
         ])
     
-    # Add Total column with metrics
+    # Add Total column with only Count and Amount
     columns.extend([
         {"name": ["Total", "Count"], "id": "Total_Count"},
-        {"name": ["Total", "AOV"], "id": "Total_AOV"},
-        {"name": ["Total", "GM"], "id": "Total_GM"},
         {"name": ["Total", "Amount"], "id": "Total_Amount"},
     ])
     
@@ -665,10 +657,10 @@ def refresh_demand_review(start_date, end_date, banners, cancel_codes, source_co
     aov_delta = pct_change(aov_now, aov_ly)
     gm_delta_pp = gm_now - gm_ly
     
-    # Fetch and format tables
-    channel_df = build_filtered_view(DEMAND_BANNER_CHANNEL_V, start_date, end_date, banners, cancel_codes, source_codes, limit_rows=500)
-    sku_df = build_filtered_view(DEMAND_SKU_V, start_date, end_date, banners, cancel_codes, source_codes, limit_rows=300)
-    order_df = build_filtered_view(DEMAND_ORDER_DETAIL_V, start_date, end_date, banners, cancel_codes, source_codes, limit_rows=500)
+    # Fetch and format tables (no limit_rows so totals match KPI)
+    channel_df = build_filtered_view(DEMAND_BANNER_CHANNEL_V, start_date, end_date, banners, cancel_codes, source_codes)
+    sku_df = build_filtered_view(DEMAND_SKU_V, start_date, end_date, banners, cancel_codes, source_codes)
+    order_df = build_filtered_view(DEMAND_ORDER_DETAIL_V, start_date, end_date, banners, cancel_codes, source_codes)
     
     channel_cols, channel_data = format_banner_channel_table(channel_df)
     sku_cols, sku_data = format_sku_table(sku_df)
